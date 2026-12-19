@@ -855,6 +855,18 @@ _mp=$(env -i PATH=/usr/bin:/bin HOME="$HOME" zsh -c "
   rm -rf \$d")
 is   "minimál PATH-on is igaz, ha ott van"  "$(print -r -- "$_mp" | sed -n 1p)" "IGAZ"
 is   "minimál PATH-on is hamis, ha nincs friss" "$(print -r -- "$_mp" | sed -n 2p)" "HAMIS"
+# ⚠️ 2026-12-19 (uh-s-01): az atirat JSON-escape-elve tarolja a szoveget. Egy
+# idezojeles feladatra a nyers minta hamis negativot adott -> duplikalt kuldes +
+# hamis `failed`. A sort pontosan ugy irjuk, ahogy a CLI (jq = JSON.stringify).
+_xe=$(mktemp -d)
+jq -nc --arg t 'KÉT FELADAT (15:40: "indíthatod") C:\tmp'$'\t''VÉGE' '{type:"user",message:{content:$t}}' > "$_xe/e.jsonl"
+yes_ "idézőjeles minta a JSON-átiratban → igaz" \
+     fresh_transcript_has "$_xe" 0 'KÉT FELADAT (15:40: "indíth' 'VÉGE'
+yes_ "visszaperjeles minta → igaz"         fresh_transcript_has "$_xe" 0 'C:\tmp' 'VÉGE'
+yes_ "tabos minta → igaz"                  fresh_transcript_has "$_xe" 0 'tmp'$'\t''VÉGE' 'KÉT'
+no_  "idézőjeles, de hiányzó vég → hamis"  fresh_transcript_has "$_xe" 0 '"indíthatod"' 'NINCS-ILYEN'
+is   "_json_esc: idézőjel + perjel + tab"  "$(_json_esc 'a"b\c'$'\t''d')" 'a\"b\\c\td'
+rm -rf "$_xe"
 rm -rf "$_xt"
 
 print "\n\033[1melbukott send-keys: azonnal hiba, nem ellenőrzés\033[0m"
@@ -1873,7 +1885,7 @@ done
 # zsh a suite KOZEPEN kilep. Az exit-kod ugyan nem-nulla, tehat CI-ben nem
 # hazudik zoldet — de a kimenet megszakad, es enelkul a sor nelkul nem latszana,
 # hogy allitasok maradtak ki. Ha szandekosan teszel hozza tesztet, ird at.
-: ${SMOKE_EXPECTED:=482}
+: ${SMOKE_EXPECTED:=487}
 SMOKE_EXPECTED=$(( SMOKE_EXPECTED - SMOKE_SKIPPED ))
 if (( PASS + FAIL != SMOKE_EXPECTED )); then
   print -u2 "\n\033[31m⚠️  csak $((PASS + FAIL)) állítás futott le a várt $SMOKE_EXPECTED helyett — a suite félbeszakadt\033[0m"

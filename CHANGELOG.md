@@ -5,6 +5,19 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), the
 version numbering follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.1] — 2026-12-19
+
+### Fixed
+
+- **A continuation that contained a double quote was reported as `failed` and sent
+  twice.** The delivery check (`fresh_transcript_has`) searched the transcript for the
+  raw first and last 60 characters of the task, but the transcript is JSONL, so a `"`
+  is stored as `\"` (likewise `\` and tab). The task arrived and the agent started on
+  it, the check never matched, the bridge re-sent it (a duplicate queued behind the
+  running turn) and set the request to `failed`. Seen live on 2026-12-19 (`uh-s-01`).
+  The check now accepts both the raw and the JSON-escaped form; the escaping is done in
+  zsh, not `jq -R`, so a pattern cut mid-character under the C locale still matches.
+
 ## [1.7.0] — 2026-11-10
 
 ### Added
@@ -524,6 +537,18 @@ Claude Code agents on macOS, over launchd + tmux, with Telegram-based approval.
 
 A formátum a [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) elveit
 követi, a verziószámozás a [Semantic Versioning](https://semver.org/spec/v2.0.0.html)-t.
+
+### [1.7.1] — 2026-12-19
+
+#### Javítva
+
+- **Az idézőjeles folytatás `failed` lett, és kétszer ment ki.** A kézbesítés-ellenőrzés
+  (`fresh_transcript_has`) a feladat nyers első és utolsó 60 karakterét kereste az
+  átiratban, ami viszont JSONL: a `"` ott `\"`-ként áll (ugyanígy a `\` és a tab). A
+  feladat megérkezett, az agent dolgozott rajta, az ellenőrzés mégsem illeszkedett, a híd
+  újraküldte (duplikátum a sorban) és `failed`-et írt. Élesben 2026-12-19-én (`uh-s-01`).
+  Most a nyers és a JSON-escape-elt alakot is elfogadja; az escape zsh-ban készül, nem
+  `jq -R`-rel, hogy C-locale-ben a karakter közepén elvágott minta is illeszkedjen.
 
 ### [1.7.0] — 2026-11-10
 
