@@ -257,6 +257,36 @@ tg_call() {                          # $1 = method, többi = curl argumentumok
 
 tg_chat_id() { bridge_cfg '.user_id' }
 
+# ⚠️⚠️ 2026-12-23 (uh-fix-01): a jovahagyo GOMBOS uzenet egy Telegram-idotullepesen
+# (curl 28) csendben elveszett — a csatolmany meg kiment, a gomb nem. A keres
+# `jóváhagyásra vár` maradt, a felhasznalo nem latott mit megnyomni, a kero agent
+# pedig hiaba vart. A KULDO hivasokat ezert ujraprobaljuk. A `getUpdates` NEM megy
+# ezen at: ott a long-poll ures valasza normalis, es a kovetkezo kor ugyis jon.
+# Inkabb egy duplikalt ertesites (a szerver megkapta, csak a valasz veszett el),
+# mint egy hianyzo jovahagyo gomb.
+TG_SEND_TRIES="${TG_SEND_TRIES:-3}"
+TG_SEND_BACKOFF="${TG_SEND_BACKOFF:-3 8}"
+tg_call_retry() {                    # ugyanaz, mint a tg_call, ujraprobalva
+  local -a waits; waits=(${=TG_SEND_BACKOFF})
+  local i resp rc code
+  for (( i = 1; i <= TG_SEND_TRIES; i++ )); do
+    resp=$(tg_call "$@"); rc=$?
+    if (( rc == 0 )) && [[ -n "$resp" ]]; then
+      # Sikeres szallitas. Csak a 429-et es az 5xx-et probaljuk ujra; egy 400
+      # (rossz HTML, tul hosszu szoveg) ujrakuldve is 400 maradna.
+      # Nem-JSON valasz (pl. egy proxy HTML-es 502-je) -> ures kod -> ujraprobaljuk.
+      code=$(print -r -- "$resp" | jq -r 'if .ok == true then "ok" else (.error_code // 0 | tostring) end' 2>/dev/null)
+      if [[ "$code" == ok ]] || { [[ "$code" == <-> && "$code" != 429 ]] && (( code < 500 )) }; then
+        print -r -- "$resp"; return 0
+      fi
+    fi
+    (( i < TG_SEND_TRIES )) && sleep "${waits[$i]:-${waits[-1]:-5}}"
+  done
+  blog "WARN Telegram $1 $TG_SEND_TRIES próbálkozás után is sikertelen (curl rc=$rc, kód=${code:-–})"
+  [[ -n "$resp" ]] && print -r -- "$resp"
+  return 1
+}
+
 # ⚠️ A szövegben VALÓDI újsor legyen, ne "%0A": a --data-urlencode mindent
 # kódol, így a kézzel írt %0A a telefonon szó szerint jelenne meg.
 tg_send_message() {                  # $1 = szöveg, $2 = reply_markup JSON (opc.)
@@ -264,7 +294,7 @@ tg_send_message() {                  # $1 = szöveg, $2 = reply_markup JSON (opc
   local -a args
   args=(-d "chat_id=$(tg_chat_id)" --data-urlencode "text=$text" -d "parse_mode=HTML")
   [[ -n "$markup" ]] && args+=(--data-urlencode "reply_markup=$markup")
-  tg_call sendMessage "${args[@]}"
+  tg_call_retry sendMessage "${args[@]}"
 }
 
 # ⚠️ Explicit MIME-típus és charset KELL: enélkül a Telegram nem tudja, hogy a
@@ -272,7 +302,7 @@ tg_send_message() {                  # $1 = szöveg, $2 = reply_markup JSON (opc
 # elromlanak. A fájl maga végig helyes UTF-8 (ellenőrizve), csak a
 # megjelenítés találgat.
 tg_send_document() {                 # $1 = fájl, $2 = caption
-  tg_call sendDocument \
+  tg_call_retry sendDocument \
     -F "chat_id=$(tg_chat_id)" \
     -F "document=@$1;type=text/plain; charset=utf-8" \
     -F "caption=$2" \

@@ -5,6 +5,19 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), the
 version numbering follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.2] — 2026-12-23
+
+### Fixed
+
+- **An approval button lost to a Telegram timeout was never re-sent.** The summary
+  attachment of `uh-fix-01` went out, the button message hit a curl timeout and was
+  dropped silently: the request stayed `pending` with nothing to press, and the agent
+  that asked for it waited an hour. Sending (`sendMessage`, `sendDocument`) now goes
+  through `tg_call_retry` (3 attempts; retries transport errors, 429, 5xx and non-JSON
+  replies, not 4xx). For longer outages the relay re-sends the button on every tick
+  (20 s) while the request awaits approval and no message id was stored; the markup is
+  kept next to the button text (`<id>.markup.json`). `getUpdates` is not retried.
+
 ## [1.7.1] — 2026-12-19
 
 ### Fixed
@@ -537,6 +550,19 @@ Claude Code agents on macOS, over launchd + tmux, with Telegram-based approval.
 
 A formátum a [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) elveit
 követi, a verziószámozás a [Semantic Versioning](https://semver.org/spec/v2.0.0.html)-t.
+
+### [1.7.2] — 2026-12-23
+
+#### Javítva
+
+- **A Telegram-időtúllépésen elveszett jóváhagyó gombot senki nem küldte újra.** Az
+  `uh-fix-01` csatolmánya kiment, a gombos üzenet curl-timeouton csendben elveszett: a
+  kérés `pending` maradt, nem volt mit megnyomni, a kérő agent egy órát várt. A küldés
+  (`sendMessage`, `sendDocument`) most a `tg_call_retry`-n megy (3 próba; szállítási hiba,
+  429, 5xx és nem-JSON válasz esetén, 4xx-nél nem). Hosszabb kiesésnél a relay minden
+  körben (20 mp) újraküldi a gombot, amíg a kérés jóváhagyásra vár és nincs eltett
+  üzenet-azonosító; a gombsor a gomb szövege mellett van (`<id>.markup.json`). A
+  `getUpdates`-et nem próbálja újra.
 
 ### [1.7.1] — 2026-12-19
 

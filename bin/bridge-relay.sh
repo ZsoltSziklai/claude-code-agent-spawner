@@ -63,6 +63,32 @@ notify() {                            # $1 = szöveg, $2 = markup
   tg_send_message "$1" "${2-}" >/dev/null 2>&1
 }
 
+# ⚠️⚠️ 2026-12-23 (uh-fix-01): 17:19-kor a csatolmany kiment, a GOMBOS uzenet egy
+# Telegram-idotullepesen elveszett. A statusz `jóváhagyásra vár` maradt, a
+# message_id nem lett eltéve — es senki nem kuldte ujra: a felhasznalo nem latott
+# mit megnyomni, a kero agent egy orat vart. A tg_call_retry a rovid kieseseket
+# fogja meg; ez a hosszabbakat: amig a keres jovahagyasra var es nincs eltett
+# message_id, minden relay-kor (20 mp) ujra megprobalja.
+# Csak a GOMBOS agra: a felhatalmazasos/audit `pending` szandekosan gomb nelkuli.
+resend_approval_button() {           # $1 = keres id
+  local id="$1" msg mid resp
+  msg=$(jq -r '.message // empty' "$REQ_DIR/$id.status" 2>/dev/null)
+  [[ "$msg" == "jóváhagyásra vár" ]] || return 0
+  [[ -z "$(bridge_msg_id "$id")" ]] || return 0
+  [[ -r "$REQ_DIR/$id.button.txt" && -r "$REQ_DIR/$id.markup.json" ]] || return 0
+  tg_ready || return 0
+  # A csatolmany is: lehet, hogy az sem ment ki. Duplikat csatolmany olcsobb,
+  # mint egy jovahagyas, amirol a felhasznalo nem tudja, mit enged el.
+  [[ -r "$REQ_DIR/$id.summary.txt" ]] \
+    && tg_send_document "$REQ_DIR/$id.summary.txt" "$(t m.reqcaption "$id")" >/dev/null 2>&1
+  resp=$(tg_send_message "$(<"$REQ_DIR/$id.button.txt")" "$(<"$REQ_DIR/$id.markup.json")" 2>/dev/null)
+  mid=$(print -r -- "$resp" | jq -r '.result.message_id // empty' 2>/dev/null)
+  if [[ -n "$mid" ]]; then
+    bridge_remember_msg "$id" "$mid"
+    blog "RESEND $id: a jóváhagyó gomb utólag kiment (mid=$mid)"
+  fi
+}
+
 for f in "$REQ_DIR"/*.json; do
   id="${f:t:r}"
   # A callback_data 64 bájtos kerete miatt az azonosító rövid és szűk.
@@ -79,6 +105,8 @@ for f in "$REQ_DIR"/*.json; do
   # is csendben atugorjuk, kulonben minden tick uzenetet kuldene.
   _st=$(req_status "$id")
   if [[ "$_st" != "new" ]]; then
+    # Jovahagyasra var, de a gomb sosem ert ki -> most potoljuk (uh-fix-01).
+    [[ "$_st" == pending ]] && ! $DRY_RUN && resend_approval_button "$id"
     _jmt=$(stat -f %m "$f" 2>/dev/null) || continue
     _smt=$(stat -f %m "$REQ_DIR/$id.status" 2>/dev/null) || continue
     (( _jmt > _smt )) || continue
@@ -234,9 +262,16 @@ for f in "$REQ_DIR"/*.json; do
     # PROGRAMBOL allithatja, hogy ott volt-e az atirat-torles, a munka eldobasa
     # vagy a KORLATLAN JOGOSULTSAG figyelmeztetes. Ez erosebb a szemrevetelezesnel.
     print -r -- "$btn" > "$REQ_DIR/$id.button.txt" 2>/dev/null
+    # A gombsort is lemezre tesszuk: ha a kuldes elbukik, a kovetkezo kor ebbol
+    # kuldi ujra (resend_approval_button), a kerest nem kell ujra ertelmezni.
+    print -r -- "$markup" > "$REQ_DIR/$id.markup.json" 2>/dev/null
     resp=$(tg_send_message "$btn" "$markup" 2>/dev/null)
     mid=$(print -r -- "$resp" | jq -r '.result.message_id // empty' 2>/dev/null)
-    [[ -n "$mid" ]] && bridge_remember_msg "$id" "$mid"
+    if [[ -n "$mid" ]]; then
+      bridge_remember_msg "$id" "$mid"
+    else
+      blog "WARN $id: a jóváhagyó gomb NEM ment ki — a következő relay-körben újraküldöm"
+    fi
   else
     blog "WARN nincs token — $id jóváhagyásra vár, de nem tudtam szólni"
   fi
