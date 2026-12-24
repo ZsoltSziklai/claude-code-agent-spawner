@@ -417,9 +417,32 @@ fresh_transcript_has() {
   fi
   # ⚠️ URES LISTA = NEM bizonyitek. Ez az egesz fuggveny letenek az oka.
   (( ${#files} )) || return 1
-  grep -qlF -- "$a" "${files[@]}" 2>/dev/null || return 1
-  grep -qlF -- "$b" "${files[@]}" 2>/dev/null || return 1
+  # ⚠️⚠️ 2026-12-19 (uh-s-01): az atirat JSONL, tehat a szoveg JSON-ESCAPE-ELVE
+  # all benne: `"` -> `\"`, `\` -> `\\`, tab -> `\t`. A nyers minta egy
+  # idezojeles feladatra (`… 15:40: "indíthatod" …`) SOSEM illeszkedett — a
+  # feladat megerkezett, az agent dolgozott rajta, a hid megis HAMIS negativot
+  # kapott, UJRAKULDTE (duplikatum a sorban) es `failed`-et irt. Mindket alakot
+  # elfogadjuk (-e … -e … = VAGY); a nyers alak a tesztek es a regi atiratok miatt
+  # marad.
+  local ae be
+  ae=$(_json_esc "$a"); be=$(_json_esc "$b")
+  grep -qlF -e "$a" -e "$ae" -- "${files[@]}" 2>/dev/null || return 1
+  grep -qlF -e "$b" -e "$be" -- "${files[@]}" 2>/dev/null || return 1
   return 0
+}
+
+# A JSON.stringify ugyanigy irja a szoveget az atiratba. Szandekosan zsh-ban, NEM
+# jq-val: launchd alatt C-locale is lehet, ahol a 60 karakteres minta egy UTF-8
+# karakter KOZEPEN vagodhat el, a `jq -R` pedig azt U+FFFD-re cserelne — onnantol
+# soha nem illeszkedne. Byte-szinten a csonka eleje is helyes prefix marad.
+_json_esc() {
+  local s="$1"
+  s=${s//\\/\\\\}
+  s=${s//\"/\\\"}
+  s=${s//$'\t'/\\t}
+  s=${s//$'\r'/\\r}
+  s=${s//$'\n'/\\n}
+  print -r -- "$s"
 }
 
 # --- feladat bekuldese egy futo agentbe (darabolva + ellenorizve) ----------

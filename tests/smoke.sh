@@ -855,6 +855,18 @@ _mp=$(env -i PATH=/usr/bin:/bin HOME="$HOME" zsh -c "
   rm -rf \$d")
 is   "minimál PATH-on is igaz, ha ott van"  "$(print -r -- "$_mp" | sed -n 1p)" "IGAZ"
 is   "minimál PATH-on is hamis, ha nincs friss" "$(print -r -- "$_mp" | sed -n 2p)" "HAMIS"
+# ⚠️ 2026-12-19 (uh-s-01): az atirat JSON-escape-elve tarolja a szoveget. Egy
+# idezojeles feladatra a nyers minta hamis negativot adott -> duplikalt kuldes +
+# hamis `failed`. A sort pontosan ugy irjuk, ahogy a CLI (jq = JSON.stringify).
+_xe=$(mktemp -d)
+jq -nc --arg t 'KÉT FELADAT (15:40: "indíthatod") C:\tmp'$'\t''VÉGE' '{type:"user",message:{content:$t}}' > "$_xe/e.jsonl"
+yes_ "idézőjeles minta a JSON-átiratban → igaz" \
+     fresh_transcript_has "$_xe" 0 'KÉT FELADAT (15:40: "indíth' 'VÉGE'
+yes_ "visszaperjeles minta → igaz"         fresh_transcript_has "$_xe" 0 'C:\tmp' 'VÉGE'
+yes_ "tabos minta → igaz"                  fresh_transcript_has "$_xe" 0 'tmp'$'\t''VÉGE' 'KÉT'
+no_  "idézőjeles, de hiányzó vég → hamis"  fresh_transcript_has "$_xe" 0 '"indíthatod"' 'NINCS-ILYEN'
+is   "_json_esc: idézőjel + perjel + tab"  "$(_json_esc 'a"b\c'$'\t''d')" 'a\"b\\c\td'
+rm -rf "$_xe"
 rm -rf "$_xt"
 
 print "\n\033[1melbukott send-keys: azonnal hiba, nem ellenőrzés\033[0m"
@@ -1002,6 +1014,52 @@ yes_ "a relay ezt a megkülönböztetést használja" \
      grep -q 'DUPLICATE-ID' "$ROOT/bin/bridge-relay.sh"
 yes_ "és az indok megmondja a korábbi állapotot" \
      grep -q 'ez a kérés-azonosító már használatban volt' "$ROOT/bin/bridge-relay.sh"
+
+print "\n\033[1mTelegram-küldés: újrapróba + elveszett jóváhagyó gomb pótlása\033[0m"
+# ⚠️ 2026-12-23 (uh-fix-01): a gombos uzenet egy idotullepesen csendben elveszett,
+# a keres `jóváhagyásra vár`-ban ragadt, gomb nelkul. Mock tg_call-lal merjuk.
+_rt() {   # $1 = a hívások válaszai szóközzel ("FAIL" = curl-hiba) -> "rc hívásszám"
+  PLAN="$1" zsh -c "
+    source '$ROOT/bin/_bridge-lib.sh' >/dev/null 2>&1
+    TG_SEND_BACKOFF='0 0'; blog() { :; }; sleep() { :; }
+    plan=(\${=PLAN}); C=\$(mktemp); print 0 > \$C
+    tg_call() { local n=\$(( \$(<\$C) + 1 )); print \$n > \$C; local r=\${plan[\$n]}; [[ \$r == FAIL ]] && return 28; print -r -- \$r; }
+    tg_call_retry sendMessage >/dev/null; print \"\$? \$(<\$C)\"; rm -f \$C"
+}
+is   "átmeneti curl-hiba után a 2. próba sikeres" "$(_rt 'FAIL {"ok":true}')" "0 2"
+is   "tartós hiba: 3 próba, majd hiba"            "$(_rt 'FAIL FAIL FAIL')" "1 3"
+is   "429 → újrapróba"  "$(_rt '{"ok":false,"error_code":429} {"ok":true}')" "0 2"
+is   "400 → NINCS újrapróba (ugyanúgy bukna)"     "$(_rt '{"ok":false,"error_code":400}')" "0 1"
+is   "nem-JSON válasz (proxy-502) → újrapróba"    "$(_rt '<html>502</html> {"ok":true}')" "0 2"
+yes_ "a gombos üzenet az újrapróbálót használja" \
+     grep -q 'tg_call_retry sendMessage' "$ROOT/bin/_bridge-lib.sh"
+no_  "a getUpdates NEM (ott az üres long-poll normális)" \
+     grep -q 'tg_call_retry getUpdates' "$ROOT"/bin/*.sh
+_rs() {   # $1 = státusz-üzenet, $2 = van-e már mid (1/0) -> elküldött üzenetek száma
+  local D; D=$(mktemp -d)
+  mkdir -p "$D/requests"
+  jq -n --arg m "$1" '{status:"pending",message:$m}' > "$D/requests/r1.status"
+  print 'Elindítsam? r1' > "$D/requests/r1.button.txt"
+  print '{"inline_keyboard":[]}' > "$D/requests/r1.markup.json"
+  print 'osszefoglalo' > "$D/requests/r1.summary.txt"
+  zsh -c "
+    source '$ROOT/bin/_bridge-lib.sh' >/dev/null 2>&1
+    REQ_DIR='$D/requests'; BRIDGE_STATE='$D/state.json'; print '{}' > \$BRIDGE_STATE
+    (( $2 )) && bridge_remember_msg r1 77
+    blog() { :; }; tg_ready() { true; }; C='$D/sent'; print 0 > \$C
+    tg_send_document() { print \$(( \$(<\$C) + 1 )) > \$C; print '{\"ok\":true}'; }
+    tg_send_message() { print \$(( \$(<\$C) + 1 )) > \$C; print '{\"ok\":true,\"result\":{\"message_id\":99}}'; }
+    eval \"\$(sed -n '/^resend_approval_button()/,/^}/p' '$ROOT/bin/bridge-relay.sh')\"
+    resend_approval_button r1
+    print \"\$(<\$C) \$(bridge_msg_id r1)\""
+  rm -rf "$D"
+}
+is   "gomb nélkül ragadt kérés: csatolmány + gomb újra, mid eltéve" "$(_rs 'jóváhagyásra vár' 0)" "2 99"
+is   "már kiment gomb: nincs újraküldés"          "$(_rs 'jóváhagyásra vár' 1)" "0 77"
+is   "felhatalmazásos pending: szándékosan gomb nélkül" \
+     "$(_rs 'felhatalmazás alapján indul (érvényes: x)' 0)" "0 "
+yes_ "a relay minden körben meghívja a pending kérésekre" \
+     grep -q 'resend_approval_button "$id"' "$ROOT/bin/bridge-relay.sh"
 
 print "\n\033[1mjelentés-publikálás közös munkakönyvtárnál\033[0m"
 # ⚠️ 2026-09-12, ELES HIBA. Ket agent OSZTOZHAT egy cwd-n (a `~/ClaudeProjects` a
@@ -1873,7 +1931,7 @@ done
 # zsh a suite KOZEPEN kilep. Az exit-kod ugyan nem-nulla, tehat CI-ben nem
 # hazudik zoldet — de a kimenet megszakad, es enelkul a sor nelkul nem latszana,
 # hogy allitasok maradtak ki. Ha szandekosan teszel hozza tesztet, ird at.
-: ${SMOKE_EXPECTED:=482}
+: ${SMOKE_EXPECTED:=498}
 SMOKE_EXPECTED=$(( SMOKE_EXPECTED - SMOKE_SKIPPED ))
 if (( PASS + FAIL != SMOKE_EXPECTED )); then
   print -u2 "\n\033[31m⚠️  csak $((PASS + FAIL)) állítás futott le a várt $SMOKE_EXPECTED helyett — a suite félbeszakadt\033[0m"
